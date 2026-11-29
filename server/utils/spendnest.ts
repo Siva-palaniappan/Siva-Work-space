@@ -26,6 +26,14 @@ export interface ExpenseEntry {
   dateofexpense: string
 }
 
+export interface IncomeEntry {
+  incomeid: string
+  source: string
+  amount: number
+  description: string
+  dateofincome: string
+}
+
 export type TodoStatus = 'NEW' | 'HOLD' | 'INPROGRESS' | 'COMPLETED'
 
 export interface TodoRow {
@@ -244,6 +252,76 @@ export async function deleteExpense(userid: string, expenseid: string): Promise<
   const { rowCount } = await getPool().query('delete from expenses where expenseid = $1 and userid = $2', [expenseid, userid])
   if (rowCount === 0) {
     throw new Error('EXPENSE_NOT_FOUND')
+  }
+}
+
+const INCOME_COLUMNS = `incomeid, source, amount, coalesce(description, '') as description,
+       to_char(dateofincome, 'YYYY-MM-DD') as dateofincome`
+
+const withAmountNumber = <T extends { amount: any }>(row: T): T => ({ ...row, amount: Number(row.amount) })
+
+export async function getIncome(userid: string, from?: string, to?: string): Promise<IncomeEntry[]> {
+  const conditions = ['userid = $1']
+  const params: any[] = [userid]
+  if (from) {
+    params.push(from)
+    conditions.push(`dateofincome >= $${params.length}`)
+  }
+  if (to) {
+    params.push(to)
+    conditions.push(`dateofincome <= $${params.length}`)
+  }
+
+  const { rows } = await getPool().query(
+    `select ${INCOME_COLUMNS}
+     from income
+     where ${conditions.join(' and ')}
+     order by dateofincome desc, createdon desc`,
+    params,
+  )
+  return rows.map(withAmountNumber)
+}
+
+export async function addIncome(
+  userid: string,
+  source: string,
+  amount: number,
+  dateofincome: string,
+  description: string,
+): Promise<IncomeEntry> {
+  const { rows } = await getPool().query(
+    `insert into income (userid, source, amount, dateofincome, description)
+     values ($1, $2, $3, $4, $5)
+     returning ${INCOME_COLUMNS}`,
+    [userid, source, amount, dateofincome, description || null],
+  )
+  return withAmountNumber(rows[0])
+}
+
+export async function updateIncome(
+  userid: string,
+  incomeid: string,
+  source: string,
+  amount: number,
+  dateofincome: string,
+  description: string,
+): Promise<IncomeEntry> {
+  const { rows } = await getPool().query(
+    `update income set source = $1, amount = $2, dateofincome = $3, description = $4
+     where incomeid = $5 and userid = $6
+     returning ${INCOME_COLUMNS}`,
+    [source, amount, dateofincome, description || null, incomeid, userid],
+  )
+  if (!rows[0]) {
+    throw new Error('INCOME_NOT_FOUND')
+  }
+  return withAmountNumber(rows[0])
+}
+
+export async function deleteIncome(userid: string, incomeid: string): Promise<void> {
+  const { rowCount } = await getPool().query('delete from income where incomeid = $1 and userid = $2', [incomeid, userid])
+  if (rowCount === 0) {
+    throw new Error('INCOME_NOT_FOUND')
   }
 }
 

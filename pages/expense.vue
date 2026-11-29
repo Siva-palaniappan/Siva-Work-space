@@ -4,7 +4,7 @@
       <div class="header">
         <div class="header-top">
           <div>
-            <p class="eyebrow">{{ isDefaultMonthRange ? 'This month' : 'Selected range' }}</p>
+            <p class="eyebrow">{{ periodLabel }}</p>
             <h1>Expenses</h1>
           </div>
           <div class="icon-badge"><i class="mdi mdi-feather" /></div>
@@ -13,19 +13,277 @@
           <p>Total spent</p>
           <p>{{ formatCurrency(entriesTotal) }}</p>
         </div>
+        <div class="header-stats">
+          <div class="stat-card">
+            <span class="stat-label"><i class="mdi mdi-arrow-down-circle-outline" />Income</span>
+            <span class="stat-value">{{ formatCurrency(incomeTotal) }}</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label"><i class="mdi mdi-piggy-bank-outline" />Savings</span>
+            <span :class="['stat-value', { negative: savings < 0 }]">{{ formatCurrency(savings) }}</span>
+          </div>
+        </div>
       </div>
 
-      <div class="view-toggle view-toggle-inset">
-        <button :class="['view-toggle-btn', { active: mainView === 'category' }]" @click="mainView = 'category'">
-          Category
+      <div class="main-tabs">
+        <button :class="['main-tab', { active: mainTab === 'expenses' }]" @click="switchMainTab('expenses')">
+          <i class="mdi mdi-receipt-text-outline" />Expenses
         </button>
-        <button :class="['view-toggle-btn', { active: mainView === 'expense' }]" @click="mainView = 'expense'">
-          Expense
+        <button :class="['main-tab', { active: mainTab === 'income' }]" @click="switchMainTab('income')">
+          <i class="mdi mdi-cash-plus" />Income
+        </button>
+        <button :class="['main-tab', { active: mainTab === 'categories' }]" @click="switchMainTab('categories')">
+          <i class="mdi mdi-shape-outline" />Categories
         </button>
       </div>
 
-      <!-- Category view -->
-      <template v-if="mainView === 'category'">
+      <v-alert v-if="errorMessage" type="error" density="compact" class="mx-4 mt-3" variant="tonal">
+        {{ errorMessage }}
+      </v-alert>
+
+      <!-- Month filter (shared by Expenses + Income) -->
+      <div v-if="mainTab !== 'categories'" class="date-filters month-row">
+        <label class="date-field month-field">
+          <i class="mdi mdi-calendar-month-outline" />
+          <select v-model="selectedMonth" aria-label="Select month" @change="onMonthSelect">
+            <option v-for="m in monthOptions" :key="m.value" :value="m.value">{{ m.label }}</option>
+          </select>
+        </label>
+        <button class="clear-btn" aria-label="Reset to this month" :disabled="isDefaultMonthRange" @click="clearDateFilter">
+          <i class="mdi mdi-close" />
+        </button>
+
+        <template v-if="mainTab === 'expenses'">
+          <v-menu location="bottom end">
+            <template #activator="{ props: menuProps }">
+              <button v-bind="menuProps" class="icon-btn" aria-label="Filter expenses">
+                <i class="mdi mdi-filter-variant" />
+              </button>
+            </template>
+            <v-list density="compact" class="filter-menu">
+              <v-list-subheader>View expenses</v-list-subheader>
+              <v-list-item
+                prepend-icon="mdi-shape-outline"
+                title="By expense category"
+                :active="expenseGroupBy === 'category'"
+                color="success"
+                @click="setGroupBy('category')"
+              />
+              <v-list-item
+                prepend-icon="mdi-calendar-month"
+                title="By date"
+                :active="expenseGroupBy === 'date'"
+                color="success"
+                @click="setGroupBy('date')"
+              />
+            </v-list>
+          </v-menu>
+          <button class="icon-btn icon-btn-solid" aria-label="Add expense" @click="openAddDialog()">
+            <i class="mdi mdi-plus" />
+          </button>
+        </template>
+        <button v-else class="icon-btn icon-btn-solid" aria-label="Add income" @click="openAddIncomeDialog">
+          <i class="mdi mdi-plus" />
+        </button>
+      </div>
+
+      <!-- ================= Expenses tab ================= -->
+      <template v-if="mainTab === 'expenses'">
+        <div class="date-filters">
+          <label class="date-field">
+            <i class="mdi mdi-calendar-blank" />
+            <input v-model="dateFrom" type="date" aria-label="From date">
+          </label>
+          <label class="date-field">
+            <i class="mdi mdi-calendar-blank" />
+            <input v-model="dateTo" type="date" aria-label="To date">
+          </label>
+          <button class="apply-btn" :disabled="!dateFrom || !dateTo" @click="applyDateFilter">
+            Apply
+          </button>
+        </div>
+
+        <div class="view-edit-row">
+          <span class="group-label">
+            <i :class="'mdi ' + (expenseGroupBy === 'date' ? 'mdi-calendar-month' : 'mdi-shape-outline')" />
+            {{ expenseGroupBy === 'date' ? 'By date' : 'By category' }}
+          </span>
+          <div v-if="expenseGroupBy === 'date'" class="segmented">
+            <button :class="{ active: dateViewMode === 'view' }" @click="dateViewMode = 'view'">
+              <i class="mdi mdi-eye-outline" />View
+            </button>
+            <button :class="{ active: dateViewMode === 'edit' }" @click="dateViewMode = 'edit'">
+              <i class="mdi mdi-pencil-outline" />Edit
+            </button>
+          </div>
+        </div>
+
+        <div class="list">
+          <!-- By date -->
+          <template v-if="expenseGroupBy === 'date'">
+            <template v-if="entriesByDate.length">
+              <template v-for="group in entriesByDate" :key="group.date">
+                <div class="date-divider">
+                  <span>{{ formatDate(group.date) }}</span>
+                  <div class="rule" />
+                  <span>{{ formatCurrency(group.total) }}</span>
+                </div>
+                <div
+                  v-for="item in group.entries"
+                  :key="item.expenseid"
+                  class="expense-row"
+                  :class="{ 'edit-mode': dateViewMode === 'edit' }"
+                >
+                  <div
+                    class="cat-icon"
+                    :style="{ background: categoryStyle(item.category).bg, color: categoryStyle(item.category).color }"
+                  >
+                    <i :class="'mdi ' + categoryStyle(item.category).icon" />
+                  </div>
+                  <div class="expense-info">
+                    <p class="name">{{ item.category }}</p>
+                    <p v-if="item.description" class="note">{{ item.description }}</p>
+                  </div>
+                  <div class="expense-amount">{{ formatCurrency(item.amount) }}</div>
+                  <div v-if="dateViewMode === 'edit'" class="row-actions">
+                    <v-btn
+                      icon="mdi-pencil"
+                      variant="text"
+                      size="small"
+                      class="edit-icon"
+                      :disabled="deletingExpenseId === item.expenseid"
+                      aria-label="Edit expense"
+                      @click="openEditDialog(item)"
+                    />
+                    <v-btn
+                      icon="mdi-trash-can-outline"
+                      variant="text"
+                      size="small"
+                      class="delete-icon"
+                      :loading="deletingExpenseId === item.expenseid"
+                      :disabled="deletingExpenseId === item.expenseid"
+                      aria-label="Delete expense"
+                      @click="onDeleteExpense(item)"
+                    />
+                  </div>
+                </div>
+              </template>
+
+              <div class="total-bar">
+                <span>{{ isDefaultMonthRange ? 'Total, this month' : 'Total, selected range' }}</span>
+                <span>{{ formatCurrency(entriesTotal) }}</span>
+              </div>
+            </template>
+            <p v-else class="empty-note">No expenses recorded yet. Tap + to add one.</p>
+          </template>
+
+          <!-- By category -->
+          <template v-else>
+            <template v-if="selectedTotalCatId">
+              <div class="cat-detail-header">
+                <button class="back-btn" @click="selectedTotalCatId = null">
+                  <i class="mdi mdi-arrow-left" />Back
+                </button>
+                <span class="cat-detail-title">{{ selectedTotalCategory?.category }}</span>
+              </div>
+
+              <template v-if="categoryEntries.length">
+                <div v-for="item in categoryEntries" :key="item.expenseid" class="expense-row">
+                  <div
+                    class="cat-icon"
+                    :style="{ background: categoryStyle(item.category).bg, color: categoryStyle(item.category).color }"
+                  >
+                    <i :class="'mdi ' + categoryStyle(item.category).icon" />
+                  </div>
+                  <div class="expense-info">
+                    <p class="name">{{ formatDate(item.dateofexpense) }}</p>
+                    <p v-if="item.description" class="note">{{ item.description }}</p>
+                  </div>
+                  <div class="expense-amount">{{ formatCurrency(item.amount) }}</div>
+                </div>
+
+                <div class="total-bar">
+                  <span>{{ isDefaultMonthRange ? 'Total, this month' : 'Total, selected range' }}</span>
+                  <span>{{ formatCurrency(categoryEntriesTotal) }}</span>
+                </div>
+              </template>
+              <p v-else class="empty-note">No expenses recorded for this category.</p>
+            </template>
+
+            <template v-else>
+              <div v-if="totals.length">
+                <div
+                  v-for="item in sortedTotals"
+                  :key="item.catid"
+                  class="expense-row expense-row-clickable"
+                  @click="selectedTotalCatId = item.catid"
+                >
+                  <div
+                    class="cat-icon"
+                    :style="{ background: categoryStyle(item.category).bg, color: categoryStyle(item.category).color }"
+                  >
+                    <i :class="'mdi ' + categoryStyle(item.category).icon" />
+                  </div>
+                  <div class="expense-info">
+                    <p class="name">{{ item.category }}</p>
+                    <div v-if="item.budget && isMonthAlignedRange" class="budget-bar-wrap">
+                      <div class="budget-bar">
+                        <div
+                          class="budget-bar-fill"
+                          :style="{ width: budgetPercent(item) + '%', background: budgetBarColor(item) }"
+                        />
+                      </div>
+                      <span class="budget-caption">
+                        {{ formatCurrency(item.monthSpent) }} / {{ formatCurrency(item.budget) }} this month
+                      </span>
+                    </div>
+                  </div>
+                  <div class="expense-amount">{{ formatCurrency(item.amount) }}</div>
+                </div>
+              </div>
+              <p v-else class="empty-note">No categories yet.</p>
+
+              <div v-if="totals.length" class="total-bar">
+                <span>Total</span>
+                <span>{{ formatCurrency(categoriesTotal) }}</span>
+              </div>
+            </template>
+          </template>
+        </div>
+      </template>
+
+      <!-- ================= Income tab ================= -->
+      <template v-else-if="mainTab === 'income'">
+        <div class="list">
+          <p v-if="incomeLoading && !incomeEntries.length" class="empty-note">Loading income…</p>
+          <template v-else-if="incomeEntries.length">
+            <div
+              v-for="item in incomeEntries"
+              :key="item.incomeid"
+              class="expense-row expense-row-clickable"
+              @click="openEditIncomeDialog(item)"
+            >
+              <div class="cat-icon income-icon">
+                <i :class="'mdi ' + incomeIcon(item.source)" />
+              </div>
+              <div class="expense-info">
+                <p class="name">{{ item.source }}</p>
+                <p class="note">{{ formatDate(item.dateofincome) }}<template v-if="item.description"> · {{ item.description }}</template></p>
+              </div>
+              <div class="expense-amount income-amount">+{{ formatCurrency(item.amount) }}</div>
+            </div>
+
+            <div class="total-bar">
+              <span>{{ isDefaultMonthRange ? 'Income, this month' : 'Income, selected range' }}</span>
+              <span>{{ formatCurrency(incomeTotal) }}</span>
+            </div>
+          </template>
+          <p v-else class="empty-note">No income recorded for this period. Tap + to add one.</p>
+        </div>
+      </template>
+
+      <!-- ================= Categories tab ================= -->
+      <template v-else>
         <div class="cat-form">
           <input v-model="newCategory" type="text" class="cat-input" placeholder="Name" @keyup.enter="onAddCategory">
           <input v-model="newBudget" type="number" class="cat-input" placeholder="Monthly budget" @keyup.enter="onAddCategory">
@@ -34,12 +292,14 @@
           </v-btn>
         </div>
 
-        <v-alert v-if="errorMessage" type="error" density="compact" class="mx-4 mb-2" variant="tonal">
-          {{ errorMessage }}
-        </v-alert>
-
         <div class="cat-list">
           <div v-for="cat in categories" :key="cat.catid" class="cat-row">
+            <div
+              class="cat-icon"
+              :style="{ background: categoryStyle(cat.category).bg, color: categoryStyle(cat.category).color }"
+            >
+              <i :class="'mdi ' + categoryStyle(cat.category).icon" />
+            </div>
             <div class="cat-row-main">
               <p class="cat-row-name">{{ cat.category }}</p>
               <p class="cat-row-sub">Created on {{ formatDate(cat.createdon) }}</p>
@@ -55,218 +315,6 @@
           <p v-if="!categories.length" class="empty-note">No categories yet. Add one above.</p>
         </div>
       </template>
-
-      <!-- Expense view -->
-      <template v-else>
-      <div class="tabs">
-        <button :class="['tab-btn', { active: tab === 'add' }]" @click="switchTab('add')">
-          <i class="mdi mdi-plus" />Add
-        </button>
-        <button :class="['tab-btn', { active: tab === 'total' }]" @click="switchTab('total')">
-          <i class="mdi mdi-chart-donut" />Total
-        </button>
-        <button :class="['tab-btn', 'date-tab', { active: tab === 'byDate' }]" @click="switchTab('byDate')">
-          <i class="mdi mdi-calendar-month" />By date
-        </button>
-      </div>
-
-      <v-alert v-if="errorMessage" type="error" density="compact" class="mx-3 mt-3" variant="tonal">
-        {{ errorMessage }}
-      </v-alert>
-
-      <div v-if="tab === 'total' || tab === 'byDate'" class="date-filters month-row">
-        <label class="date-field month-field">
-          <i class="mdi mdi-calendar-month-outline" />
-          <select v-model="selectedMonth" aria-label="Select month" @change="onMonthSelect">
-            <option v-for="m in monthOptions" :key="m.value" :value="m.value">{{ m.label }}</option>
-          </select>
-        </label>
-        <button class="clear-btn" aria-label="Reset to this month" :disabled="isDefaultMonthRange" @click="clearDateFilter">
-          <i class="mdi mdi-close" />
-        </button>
-      </div>
-
-      <div v-if="tab === 'total' || tab === 'byDate'" class="date-filters">
-        <label class="date-field">
-          <i class="mdi mdi-calendar-blank" />
-          <input v-model="dateFrom" type="date" aria-label="From date">
-        </label>
-        <label class="date-field">
-          <i class="mdi mdi-calendar-blank" />
-          <input v-model="dateTo" type="date" aria-label="To date">
-        </label>
-        <button class="apply-btn" :disabled="!dateFrom || !dateTo" @click="applyDateFilter">
-          Apply
-        </button>
-      </div>
-
-      <div v-if="tab === 'byDate'" class="view-edit-row">
-        <div class="segmented">
-          <button :class="{ active: dateViewMode === 'view' }" @click="dateViewMode = 'view'">
-            <i class="mdi mdi-eye-outline" />View
-          </button>
-          <button :class="{ active: dateViewMode === 'edit' }" @click="dateViewMode = 'edit'">
-            <i class="mdi mdi-pencil-outline" />Edit
-          </button>
-        </div>
-      </div>
-
-      <div class="list">
-        <!-- Add Expense -->
-        <template v-if="tab === 'add'">
-          <p v-if="!categories.length" class="empty-note">
-            No categories yet. <a href="#" @click.prevent="mainView = 'category'">Add one first</a>.
-          </p>
-          <div v-else class="category-grid">
-            <button
-              v-for="cat in categories"
-              :key="cat.catid"
-              class="category-card"
-              @click="openAddDialog(cat)"
-            >
-              <span
-                class="cat-icon-lg"
-                :style="{ background: categoryStyle(cat.category).bg, color: categoryStyle(cat.category).color }"
-              >
-                <i :class="'mdi ' + categoryStyle(cat.category).icon" />
-              </span>
-              <span>{{ cat.category }}</span>
-            </button>
-          </div>
-        </template>
-
-        <!-- View Total -->
-        <template v-else-if="tab === 'total'">
-          <template v-if="selectedTotalCatId">
-            <div class="cat-detail-header">
-              <button class="back-btn" @click="selectedTotalCatId = null">
-                <i class="mdi mdi-arrow-left" />Back
-              </button>
-              <span class="cat-detail-title">{{ selectedTotalCategory?.category }}</span>
-            </div>
-
-            <template v-if="categoryEntries.length">
-              <div v-for="item in categoryEntries" :key="item.expenseid" class="expense-row">
-                <div
-                  class="cat-icon"
-                  :style="{ background: categoryStyle(item.category).bg, color: categoryStyle(item.category).color }"
-                >
-                  <i :class="'mdi ' + categoryStyle(item.category).icon" />
-                </div>
-                <div class="expense-info">
-                  <p class="name">{{ formatDate(item.dateofexpense) }}</p>
-                  <p v-if="item.description" class="note">{{ item.description }}</p>
-                </div>
-                <div class="expense-amount">{{ formatCurrency(item.amount) }}</div>
-              </div>
-
-              <div class="total-bar">
-                <span>{{ isDefaultMonthRange ? 'Total, this month' : 'Total, selected range' }}</span>
-                <span>{{ formatCurrency(categoryEntriesTotal) }}</span>
-              </div>
-            </template>
-            <p v-else class="empty-note">No expenses recorded for this category.</p>
-          </template>
-
-          <template v-else>
-            <div v-if="totals.length">
-              <div
-                v-for="item in sortedTotals"
-                :key="item.catid"
-                class="expense-row expense-row-clickable"
-                @click="selectedTotalCatId = item.catid"
-              >
-                <div
-                  class="cat-icon"
-                  :style="{ background: categoryStyle(item.category).bg, color: categoryStyle(item.category).color }"
-                >
-                  <i :class="'mdi ' + categoryStyle(item.category).icon" />
-                </div>
-                <div class="expense-info">
-                  <p class="name">{{ item.category }}</p>
-                  <div v-if="item.budget && isMonthAlignedRange" class="budget-bar-wrap">
-                    <div class="budget-bar">
-                      <div
-                        class="budget-bar-fill"
-                        :style="{ width: budgetPercent(item) + '%', background: budgetBarColor(item) }"
-                      />
-                    </div>
-                    <span class="budget-caption">
-                      {{ formatCurrency(item.monthSpent) }} / {{ formatCurrency(item.budget) }} this month
-                    </span>
-                  </div>
-                </div>
-                <div class="expense-amount">{{ formatCurrency(item.amount) }}</div>
-              </div>
-            </div>
-            <p v-else class="empty-note">No categories yet.</p>
-
-            <div v-if="totals.length" class="total-bar">
-              <span>Total</span>
-              <span>{{ formatCurrency(categoriesTotal) }}</span>
-            </div>
-          </template>
-        </template>
-
-        <!-- View by Date -->
-        <template v-else-if="tab === 'byDate'">
-          <template v-if="entriesByDate.length">
-            <template v-for="group in entriesByDate" :key="group.date">
-              <div class="date-divider">
-                <span>{{ formatDate(group.date) }}</span>
-                <div class="rule" />
-                <span>{{ formatCurrency(group.total) }}</span>
-              </div>
-              <div
-                v-for="item in group.entries"
-                :key="item.expenseid"
-                class="expense-row"
-                :class="{ 'edit-mode': dateViewMode === 'edit' }"
-              >
-                <div
-                  class="cat-icon"
-                  :style="{ background: categoryStyle(item.category).bg, color: categoryStyle(item.category).color }"
-                >
-                  <i :class="'mdi ' + categoryStyle(item.category).icon" />
-                </div>
-                <div class="expense-info">
-                  <p class="name">{{ item.category }}</p>
-                  <p v-if="item.description" class="note">{{ item.description }}</p>
-                </div>
-                <div class="expense-amount">{{ formatCurrency(item.amount) }}</div>
-                <div v-if="dateViewMode === 'edit'" class="row-actions">
-                  <v-btn
-                    icon="mdi-pencil"
-                    variant="text"
-                    size="small"
-                    class="edit-icon"
-                    :disabled="deletingExpenseId === item.expenseid"
-                    aria-label="Edit expense"
-                    @click="openEditDialog(item)"
-                  />
-                  <v-btn
-                    icon="mdi-trash-can-outline"
-                    variant="text"
-                    size="small"
-                    class="delete-icon"
-                    :loading="deletingExpenseId === item.expenseid"
-                    :disabled="deletingExpenseId === item.expenseid"
-                    aria-label="Delete expense"
-                    @click="onDeleteExpense(item)"
-                  />
-                </div>
-              </div>
-            </template>
-
-            <div class="total-bar">
-              <span>{{ isDefaultMonthRange ? 'Total, this month' : 'Total, selected range' }}</span>
-              <span>{{ formatCurrency(entriesTotal) }}</span>
-            </div>
-          </template>
-          <p v-else class="empty-note">No expenses recorded yet.</p>
-        </template>
-      </div>
-      </template>
     </div>
 
     <!-- Add / Edit expense popup -->
@@ -281,10 +329,9 @@
           </span>
           <div class="modal-header-text">
             <p class="modal-title">{{ editingEntry ? 'Edit Expense' : 'Add Expense' }}</p>
-            <select v-if="editingEntry" v-model="selectedCatId" class="modal-select modal-select-inline">
+            <select v-model="selectedCatId" class="modal-select modal-select-inline" aria-label="Category">
               <option v-for="cat in categories" :key="cat.catid" :value="cat.catid">{{ cat.category }}</option>
             </select>
-            <p v-else class="modal-category">{{ dialogCategory?.category }}</p>
           </div>
         </div>
 
@@ -316,6 +363,72 @@
             Save Expense
           </v-btn>
           <v-btn class="modal-btn ghost" variant="text" :disabled="submittingExpense" @click="dialogOpen = false">
+            Cancel
+          </v-btn>
+        </div>
+      </div>
+    </v-dialog>
+
+    <!-- Add / Edit income popup -->
+    <v-dialog v-model="incomeDialogOpen" max-width="380">
+      <div class="modal-card">
+        <div class="modal-header">
+          <span class="modal-cat-icon income-icon">
+            <i :class="'mdi ' + incomeIcon(incomeSource)" />
+          </span>
+          <div class="modal-header-text">
+            <p class="modal-title">{{ editingIncome ? 'Edit Income' : 'Add Income' }}</p>
+            <p class="modal-category">{{ incomeSource || 'Choose a source' }}</p>
+          </div>
+        </div>
+
+        <v-alert v-if="incomeFormError" type="error" density="compact" variant="tonal" class="mb-2">
+          {{ incomeFormError }}
+        </v-alert>
+
+        <label class="modal-label">Source</label>
+        <input v-model="incomeSource" list="income-sources" class="modal-input" placeholder="e.g. Salary">
+        <datalist id="income-sources">
+          <option v-for="s in INCOME_SOURCES" :key="s" :value="s" />
+        </datalist>
+
+        <label class="modal-label">Amount</label>
+        <div class="amount-field">
+          <span class="currency-sign">₹</span>
+          <input v-model="incomeAmount" type="number" class="amount-input" @keyup.enter="onSubmitIncome">
+        </div>
+
+        <label class="modal-label">Date</label>
+        <input v-model="incomeDate" type="date" class="modal-input">
+
+        <label class="modal-label">Description (optional)</label>
+        <textarea v-model="incomeDescription" class="modal-textarea" rows="2" placeholder="Add a note..." />
+
+        <div class="modal-actions">
+          <v-btn
+            class="modal-btn solid"
+            :loading="submittingIncome"
+            :disabled="submittingIncome || deletingIncome"
+            @click="onSubmitIncome"
+          >
+            Save Income
+          </v-btn>
+          <v-btn
+            v-if="editingIncome"
+            class="modal-btn danger"
+            variant="text"
+            :loading="deletingIncome"
+            :disabled="submittingIncome || deletingIncome"
+            @click="onDeleteIncome"
+          >
+            Delete
+          </v-btn>
+          <v-btn
+            class="modal-btn ghost"
+            variant="text"
+            :disabled="submittingIncome || deletingIncome"
+            @click="incomeDialogOpen = false"
+          >
             Cancel
           </v-btn>
         </div>
@@ -422,12 +535,25 @@ interface DateGroup {
   total: number
 }
 
+interface IncomeEntry {
+  incomeid: string
+  source: string
+  amount: number
+  description: string
+  dateofincome: string
+}
+
+type MainTab = 'expenses' | 'income' | 'categories'
+type GroupBy = 'date' | 'category'
+
 const router = useRouter()
 const route = useRoute()
-const VALID_TABS = ['add', 'total', 'byDate']
 const queryTab = typeof route.query.tab === 'string' ? route.query.tab : ''
-const mainView = ref<'category' | 'expense'>(queryTab === 'category' ? 'category' : 'expense')
-const tab = ref(VALID_TABS.includes(queryTab) ? queryTab : 'add')
+// Map current and legacy ?tab= values (category, total, byDate, add) onto the new layout.
+const mainTab = ref<MainTab>(
+  queryTab === 'category' || queryTab === 'categories' ? 'categories' : queryTab === 'income' ? 'income' : 'expenses'
+)
+const expenseGroupBy = ref<GroupBy>(queryTab === 'total' ? 'category' : 'date')
 const categories = ref<Category[]>([])
 const entries = ref<ExpenseEntry[]>([])
 const totals = ref<ExpenseTotal[]>([])
@@ -436,7 +562,6 @@ const errorMessage = ref('')
 const selectedTotalCatId = ref<string | null>(null)
 
 const dialogOpen = ref(false)
-const dialogCategory = ref<Category | null>(null)
 const editingEntry = ref<ExpenseEntry | null>(null)
 const selectedCatId = ref('')
 const amount = ref('')
@@ -536,16 +661,49 @@ const entriesByDate = computed<DateGroup[]>(() => {
   }))
 })
 
-const todayStr = () => new Date().toISOString().slice(0, 10)
+const periodLabel = computed(() => {
+  if (isDefaultMonthRange.value) return 'This month'
+  if (isMonthAlignedRange.value) {
+    const [y, m] = appliedFrom.value.split('-').map(Number)
+    return new Date(y, m - 1, 1).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })
+  }
+  return 'Selected range'
+})
+
+const INCOME_SOURCES = ['Salary', 'Freelance', 'Business', 'Interest', 'Rental', 'Investment', 'Gift', 'Other']
+const INCOME_ICONS: Record<string, string> = {
+  salary: 'mdi-briefcase-outline',
+  freelance: 'mdi-laptop',
+  business: 'mdi-storefront-outline',
+  interest: 'mdi-bank-outline',
+  rental: 'mdi-home-city-outline',
+  investment: 'mdi-chart-line',
+  gift: 'mdi-gift-outline',
+}
+const incomeIcon = (source: string) => INCOME_ICONS[source.trim().toLowerCase()] || 'mdi-cash'
+
+const incomeEntries = ref<IncomeEntry[]>([])
+const incomeLoading = ref(false)
+const incomeTotal = computed(() => incomeEntries.value.reduce((sum, e) => sum + e.amount, 0))
+const savings = computed(() => incomeTotal.value - entriesTotal.value)
+
+const incomeDialogOpen = ref(false)
+const editingIncome = ref<IncomeEntry | null>(null)
+const incomeSource = ref('')
+const incomeAmount = ref('')
+const incomeDate = ref('')
+const incomeDescription = ref('')
+const incomeFormError = ref('')
+const submittingIncome = ref(false)
+const deletingIncome = ref(false)
+
+const todayStr = () => formatYMD(new Date())
 
 const formatCurrency = (value: number) => `₹${value.toFixed(2)}`
 
-const activeCategory = computed<Category | null>(() => {
-  if (editingEntry.value) {
-    return categories.value.find(c => c.catid === selectedCatId.value) || null
-  }
-  return dialogCategory.value
-})
+const activeCategory = computed<Category | null>(() =>
+  categories.value.find(c => c.catid === selectedCatId.value) || null
+)
 
 const modalCategoryStyle = computed(() => categoryStyle(activeCategory.value?.category || ''))
 
@@ -652,6 +810,101 @@ const loadExpenses = async () => {
   totals.value = data.totals
 }
 
+const loadIncome = async () => {
+  incomeLoading.value = true
+  try {
+    const data = await $fetch<{ entries: IncomeEntry[] }>('/income', {
+      query: { userid, from: appliedFrom.value, to: appliedTo.value },
+    })
+    incomeEntries.value = data.entries
+  } catch (err: any) {
+    incomeEntries.value = []
+    errorMessage.value = err?.data?.statusMessage || 'Failed to load income'
+  } finally {
+    incomeLoading.value = false
+  }
+}
+
+const openAddIncomeDialog = () => {
+  editingIncome.value = null
+  incomeSource.value = 'Salary'
+  incomeAmount.value = ''
+  incomeDate.value = todayStr()
+  incomeDescription.value = ''
+  incomeFormError.value = ''
+  incomeDialogOpen.value = true
+}
+
+const openEditIncomeDialog = (entry: IncomeEntry) => {
+  editingIncome.value = entry
+  incomeSource.value = entry.source
+  incomeAmount.value = String(entry.amount)
+  incomeDate.value = entry.dateofincome
+  incomeDescription.value = entry.description
+  incomeFormError.value = ''
+  incomeDialogOpen.value = true
+}
+
+const onSubmitIncome = async () => {
+  incomeFormError.value = ''
+  const source = incomeSource.value.trim()
+  const value = Number(incomeAmount.value)
+
+  if (!source) {
+    incomeFormError.value = 'Please enter a source.'
+    return
+  }
+  if (!Number.isFinite(value) || value <= 0) {
+    incomeFormError.value = 'Enter a valid amount.'
+    return
+  }
+  if (!incomeDate.value) {
+    incomeFormError.value = 'Please choose a date.'
+    return
+  }
+
+  const body = {
+    userid,
+    source,
+    amount: value,
+    dateofincome: incomeDate.value,
+    description: incomeDescription.value,
+  }
+
+  submittingIncome.value = true
+  try {
+    if (editingIncome.value) {
+      await $fetch('/income', { method: 'PUT', body: { ...body, incomeid: editingIncome.value.incomeid } })
+    } else {
+      await $fetch('/income', { method: 'POST', body })
+    }
+    incomeDialogOpen.value = false
+    await loadIncome()
+  } catch (err: any) {
+    incomeFormError.value = err?.data?.statusMessage || 'Failed to save income'
+  } finally {
+    submittingIncome.value = false
+  }
+}
+
+const onDeleteIncome = async () => {
+  const entry = editingIncome.value
+  if (!entry) return
+  if (!confirm(`Delete this ${entry.source} income of ${formatCurrency(entry.amount)}?`)) return
+
+  incomeFormError.value = ''
+  deletingIncome.value = true
+  try {
+    await $fetch('/income', { method: 'DELETE', query: { userid, incomeid: entry.incomeid } })
+    incomeDialogOpen.value = false
+    await loadIncome()
+  } catch (err: any) {
+    incomeFormError.value = err?.data?.statusMessage || 'Failed to delete income'
+  } finally {
+    deletingIncome.value = false
+  }
+}
+
 const applyDateFilter = () => {
   if (!userid) return
   if (dateFrom.value && dateTo.value && dateFrom.value > dateTo.value) {
@@ -662,6 +915,7 @@ const applyDateFilter = () => {
   appliedFrom.value = dateFrom.value
   appliedTo.value = dateTo.value
   loadExpenses()
+  loadIncome()
 }
 
 const onMonthSelect = () => {
@@ -679,15 +933,25 @@ const clearDateFilter = () => {
   applyDateFilter()
 }
 
-const switchTab = (value: string) => {
-  tab.value = value
+const switchMainTab = (value: MainTab) => {
+  mainTab.value = value
+  selectedTotalCatId.value = null
+  errorMessage.value = ''
+}
+
+const setGroupBy = (value: GroupBy) => {
+  expenseGroupBy.value = value
   selectedTotalCatId.value = null
 }
 
-const openAddDialog = (cat: Category) => {
+const openAddDialog = (cat?: Category) => {
+  if (!categories.value.length) {
+    errorMessage.value = 'Add a category first in the Categories tab.'
+    return
+  }
+  const initial = cat || categories.value[0]
   editingEntry.value = null
-  dialogCategory.value = cat
-  selectedCatId.value = cat.catid
+  selectedCatId.value = initial.catid
   amount.value = ''
   expenseDate.value = todayStr()
   description.value = ''
@@ -697,7 +961,6 @@ const openAddDialog = (cat: Category) => {
 
 const openEditDialog = (entry: ExpenseEntry) => {
   editingEntry.value = entry
-  dialogCategory.value = null
   selectedCatId.value = entry.catid
   amount.value = String(entry.amount)
   expenseDate.value = entry.dateofexpense
@@ -773,7 +1036,7 @@ onMounted(async () => {
     router.push('/login')
     return
   }
-  await Promise.all([loadCategories(), loadExpenses()])
+  await Promise.all([loadCategories(), loadExpenses(), loadIncome()])
 })
 </script>
 
@@ -787,35 +1050,9 @@ onMounted(async () => {
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
-.view-toggle {
-  display: flex;
-  background: #fff;
-  border-radius: 16px;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  margin: 16px 16px 0;
-}
 
-.view-toggle-inset {
-  margin: 16px 14px 0;
-}
 
-.view-toggle-btn {
-  flex: 1;
-  border: none;
-  background: #fff;
-  color: var(--text-secondary);
-  font-weight: 600;
-  font-size: 14px;
-  padding: 14px 0;
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s;
-}
 
-.view-toggle-btn.active {
-  background: var(--green-600);
-  color: #fff;
-}
 
 .phone {
   width: 420px;
@@ -827,17 +1064,7 @@ onMounted(async () => {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
 }
 
-.cat-panel-header {
-  padding: 22px 20px 6px;
-  text-align: center;
-}
 
-.cat-panel-header h2 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
 
 .cat-form {
   display: flex;
@@ -878,7 +1105,7 @@ onMounted(async () => {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
+  gap: 12px;
   padding: 14px 0;
   border-top: 1px solid var(--border);
 }
@@ -888,6 +1115,7 @@ onMounted(async () => {
 }
 
 .cat-row-main {
+  flex: 1;
   min-width: 0;
 }
 
@@ -965,40 +1193,112 @@ onMounted(async () => {
   font-variant-numeric: tabular-nums;
 }
 
-.tabs {
-  display: flex;
-  gap: 6px;
-  padding: 12px 14px 0;
+.header-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 14px;
 }
 
-.tab-btn {
+.stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.stat-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--green-100);
+}
+
+.stat-value {
+  font-size: 17px;
+  font-weight: 600;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-value.negative {
+  color: #ffb4a8;
+}
+
+.main-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  padding: 0 8px;
+}
+
+.main-tab {
   flex: 1;
-  border-radius: var(--radius);
-  font-size: 13px;
-  font-weight: 500;
-  padding: 9px 0;
-  cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  background: transparent;
+  gap: 5px;
+  border: none;
+  background: none;
+  padding: 14px 0 12px;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--text-secondary);
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.main-tab.active {
+  color: var(--green-800);
+  border-bottom-color: var(--green-600);
+}
+
+.icon-btn {
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   border: 1px solid var(--border);
-  transition: background 0.15s, color 0.15s;
+  border-radius: var(--radius);
+  background: #fff;
+  color: var(--text-secondary);
+  font-size: 18px;
+  cursor: pointer;
 }
 
-.tab-btn.active {
+.icon-btn-solid {
   background: var(--green-600);
-  color: #fff;
   border-color: var(--green-600);
+  color: #fff;
 }
 
-.tab-btn.active.date-tab {
+.group-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.income-icon {
   background: var(--green-50);
   color: var(--green-800);
-  border-color: var(--green-50);
 }
+
+.expense-amount.income-amount {
+  color: var(--green-800);
+}
+
+
+
+
 
 .date-filters {
   display: flex;
@@ -1315,43 +1615,9 @@ onMounted(async () => {
   font-variant-numeric: tabular-nums;
 }
 
-.category-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 12px;
-  padding-top: 8px;
-}
 
-.category-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 16px 8px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--cream);
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-primary);
-  transition: background 0.15s, border-color 0.15s;
-}
 
-.category-card:hover {
-  background: var(--green-50);
-  border-color: var(--green-50);
-}
 
-.cat-icon-lg {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 20px;
-}
 
 .modal-card {
   background: #fff;
@@ -1486,6 +1752,12 @@ onMounted(async () => {
   cursor: pointer;
   border: 1px solid transparent;
   width: 100%;
+}
+
+.modal-btn.danger {
+  background: transparent;
+  color: #b23a3a;
+  border-color: #f0c9c9;
 }
 
 .modal-btn.ghost {
